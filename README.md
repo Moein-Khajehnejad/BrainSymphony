@@ -1,191 +1,142 @@
 <div align="center">
 
-# BrainSymphony  
-### A Lightweight, Modular Transformer-Driven Fusion of fMRI Time Series and Structural Connectivity
+# BrainSymphony
+
+**Modular representations for functional signals and structural graphs.**
+
+fMRI · Signed graph attention · ROI-wise Perceiver · Adaptive fusion
+
+[Quick start](#quick-start) · [Train](#train-from-scratch) · [Checkpoints](#checkpoints) · [API](#python-api)
+
+<img src="assets/architecture.gif" width="680" alt="Step-by-step animation of inputs, masking, projection, positional encoding, representations and reconstruction across the model">
 
 </div>
 
-> **BrainSymphony** is a **parameter-efficient multimodal foundation model** that jointly represents **fMRI time series** and **diffusion MRI–derived structural connectivity** in a unified ROI embedding space. It is designed to be **modular and plug-and-play**: you can use the fMRI pathway, the structural pathway, or both with adaptive fusion.  
->  
-> Paper: *BrainSymphony: A Lightweight, Modular Transformer-Driven Fusion of fMRI Time Series and Structural Connectivity* (Khajehnejad, Habibollahi, Stoliker, Razi)
+BrainSymphony supports functional-only, structural-only and paired multimodal workflows. Each branch produces ROI embeddings; a scalar gate per ROI combines the two modalities when both are present.
 
----
+## Quick start
 
-## Highlights
+Python **3.10+** and PyTorch **2.2+** are required. From the repository root:
 
-- **Multimodal by design:** parallel fMRI encoders + a **Signed Graph Transformer** for structural connectomes, fused by an **adaptive gating** mechanism.  
-- **Efficient, not over-scaled:** BrainSymphony (fusion) achieves top benchmark performance with **~5.6M parameters**, far fewer than much larger neuroimaging foundation models. 
-- **Interpretable mechanisms:** attention maps provide directed, network-level signatures that reveal **drug-induced, context-dependent reorganization** in an external psilocybin dataset.
-
----
-
-## Architecture (at a glance)
-
-BrainSymphony contains:
-
-1) **Spatio–Temporal fMRI encoder**  
-   - **Spatial Transformer**: models inter-regional dependencies (ROI-wise attention)  
-   - **Temporal Transformer**: models neural dynamics across time  
-   - **1D-CNN context extractor**: captures local temporal patterns  
-   These streams are distilled into compact latents by a **Perceiver** module.
-
-2) **Structural encoder (dMRI-SC)**  
-   - **Signed Graph Transformer** encoding the weighted structural connectome.
-
-3) **Adaptive fusion gate**  
-   - Dynamically weights functional vs. structural embeddings per task.
-
-<p align="center">
-  <a href="assets/Figure_1.pdf">Figure 1 (Architecture) — PDF</a>
-</p>
-
----
-
-## Key results
-
-### State-of-the-art performance with orders-of-magnitude fewer parameters
-Across HCP-Aging benchmarks, BrainSymphony’s multimodal fusion variant outperforms strong baselines while remaining compact (5.6M params).
-
-<p align="center">
-  <img src="assets/fig2_benchmarks.png.png" width="900" alt="Benchmark performance and parameter efficiency (Fig. 2)" />
-</p>
-
-
-### External validation + interpretability on psilocybin (PsiConnect)
-Without any psychedelic training, BrainSymphony reconstructs held-out ROI time series on PsiConnect dataset and yields interpretable attention/influence patterns that reveal context-dependent drug effects.
-
-<p align="center">
-  <a href="assets/fig4_psiconnect_attention.pdf">Figure 4 (PsiConnect) — PDF</a>
-</p>
-
-
-<p align="center">
-  <img src="assets/fig5_meq_subgroups.png" width="900" alt="MEQ subgroup differences under psilocybin (Fig. 5)" />
-</p>
-
-
----
-
-## Repository Structure
-
-- `models/`: Contains the core architecture (Spatial/Temporal Transformers, Perceiver, Graph Transformer).
-- `data/`: Data loading utilities.
-- `utils/`: Masking and visualization tools.
-- `train.py`: Main training script for self-supervised pretraining.
-
-## Installation
-
-```python
-pip install -r requirements.txt
-```
----
-## Usage:
-
-### Option A) Loading Pretrained Models
-
-To easily load the model with pretrained weights (handling both functional and structural branches automatically), use the provided helper script `load_pretrained_model.py`:
-
-```python
-from load_pretrained_model import load_brainsymphony
-
-# Automatically detects and loads available checkpoints from ./checkpoints
-model = load_brainsymphony(checkpoint_dir='./checkpoints', device='cuda')
-
-# The model is now ready for inference or fine-tuning
+```bash
+pip install -e .
+python scripts/apply.py --help
+python scripts/train.py --help
 ```
 
-### Option B) Pretrain a New Model From Scratch 
+Supply your own batch factory as an importable `module:function`. It must return a **fresh iterable** on each call. Each item is a dictionary of prepared tensors:
 
-### 1. Pretrain Functional Branch (fMRI)
-To pretrain the Spatio-Temporal Transformer and Perceiver module using fMRI BOLD time series:
+| Key | Shape | Use |
+|---|---|---|
+| `fmri` | `(B, R, T)` | Functional branch |
+| `adjacency` | `(B, R, R)` | Structural branch |
+| `gradient_maps` | `(R, K)` or `(B, R, K)` | Optional gradient/mixed-position inference |
+
+Use finite floating-point signals and adjacency values. Undirected graphs must be symmetric; diagonal entries are retained. Keep ROI order, temporal layout and numerical scaling consistent across training and inference. Input preparation and batch iteration remain under your control; the package performs no preprocessing.
 
 ```python
- train.py --mode functional \
-    --fmri_path ./data/hcp_fmri.pt \
-    --gm_path ./data/gradients.pt \
-    --epochs 100 \
-    --batch_size 16 \
-    --lr 1e-4 \
-    --save_dir ./checkpoints/functional
+# Interface to implement in your own importable module.
+def batches():
+    for prepared_batch in your_application_iterator():
+        yield prepared_batch
 ```
-#### Arguments:
 
-- fmri_path: Path to the .pt file containing the tensor of shape (N_subjects, N_ROIs, Time_steps).
+Apply the bundled model:
 
-- gm_path: (Optional) Path to gradient maps for Gradient-Informed Positional Encoding.
-
-- 
-### 2. Pretrain Structural Branch (SC)
-To pretrain the Signed Graph Transformer using diffusion-derived structural connectivity matrices:
-
-```python
- train.py --mode structural \
-    --sc_path ./data/hcp_sc.pt \
-    --epochs 100 \
-    --batch_size 16 \
-    --lr 1e-4 \
-    --save_dir ./checkpoints/structural
+```bash
+python scripts/apply.py \
+  --checkpoint checkpoints/v0/brainsymphony.pt \
+  --batches my_batches:batches --output outputs/embeddings \
+  --reconstruct --attention
 ```
-#### Arguments:
 
-- sc_path: Path to the .pt file containing adjacency matrices of shape (N_subjects, N_ROIs, N_ROIs).
+Outputs are saved separately for each batch. They include `roi_embeddings`, their mean-pooled `embedding`, requested reconstructions and attention, and gates when both modalities are used.
 
-- attention_type: Choices are first_hop, multi_hop, or diffusion (default: first_hop).
+## Train from scratch
 
-### 3. Multimodal Fusion & Downstream Tasks
-Once the branches are pretrained, you can load the weights into the unified BrainSymphony model for fine-tuning or linear probing on downstream tasks (e.g., classification, regression).
-from models import BrainSymphony
-import torch
+```bash
+python scripts/train.py \
+  --batches my_batches:batches --modality fmri \
+  --num-rois 450 --time-steps 200 --positions learnable \
+  --epochs 100 --steps-per-epoch 100 --output runs/functional
+```
+
+Choose `fmri`, `structural` or `multimodal`. Functional training proceeds through temporal, spatial, context and Perceiver stages; structural training uses masked edge reconstruction. In the Perceiver stage, the three pretrained encoders remain frozen. Select individual stages with `--stages temporal,spatial,context,perceiver` or `--stages structural`. Architecture JSON is supported through `--config`.
+
+Multimodal pretraining learns the functional and structural branches independently. The scalar-per-ROI fusion module is available through the Python API; 
+
+Training saves `model.pt` and a loss history. Epoch counts are per stage. Supply the actual batch count with `--steps-per-epoch` if your iterable has no length; the value `100` above is an example.
+
+Default functional pretraining uses AdamW with learning rate `1e-4`, betas `(0.9, 0.95)`, weight decay `0.01` on eligible weights, and batch-stepped cosine decay after 10 warmup epochs. Epoch limits are 500 for the spatial, temporal and Perceiver stages and 300 for the context stage. Structural pretraining uses AdamW with learning rate `1e-3`, weight decay `1e-4`, 20% edge masking and a 2000-epoch limit. Its OneCycleLR schedule is configured using the batch count and advanced once per epoch. CLI flags explicitly override these defaults. The scripts do not create evaluation partitions or select a best checkpoint; evaluation and model selection belong to your application.
+
+## Spatial positions
+
+| Option | Description |
+|---|---|
+| `learnable` **(default)** | Shared learned ROI positions; fastest option |
+| `gradient` | Projected functional-gradient coordinates |
+| `mixed` | MLP fusion of gradient coordinates and learned positions |
+
+
+Gradient modes compute normalized-angle spectral coordinates from the observed input and align them by orthogonal Procrustes to a deterministic cosine reference. Hidden reconstruction values are excluded before coordinates are calculated. Gradient extraction uses eigendecomposition and does not propagate gradients through that calculation. 
+
+For a model trained with gradient or mixed positions, supply your own aligned coordinates with `model(fmri=prepared_fmri, gradient_maps=prepared_gradients)`. A shared `(R, K)` map is broadcast across the batch; `(B, R, K)` supplies one map per recording. Match the model's gradient count, ROI order and coordinate convention. Omitting the maps retains internal gradient computation. External maps are supported in unmasked inference only; omit them during masked pretraining so coordinates are computed from observed values. The bundled `v0` uses learnable positions and does not accept gradient maps.
+
+## Graph attention options
+
+`first_hop` is the default and the mode used by `v0`. Optional `multi_hop` attention combines adjacency powers; `diffusion` uses a degree-normalized finite diffusion series. All graph weights are computed after edge masking.
 
 ```python
-# Configuration matching your pretrained parameters
-config = {
-    'mode': 'multimodal',
-    'rois': 450,
-    'dim': 128,
-    'time_steps': 200,
-    'num_layers': 6,
-    'num_heads': 4,
-    'mlp_dim': 512,
-    'num_layers_struct': 6,
-    'num_heads_struct': 4
-}
+from brainsymphony import BrainSymphony, default_config
 
-# Initialize Full Model
+config = default_config(modality="structural", graph_attention="multi_hop")
+config["graph"]["max_hops"] = 2
 model = BrainSymphony(config)
-
-# Load Pretrained Weights (Optional helper method to be implemented or manual load)
-model.functional_module.load_state_dict(torch.load('./checkpoints/functional/epoch_100.pth'))
-model.structural_module.encoder.load_state_dict(torch.load('./checkpoints/structural/epoch_100.pth'))
-
-# Forward Pass
-# batch is a dictionary containing 'fmri', 'sc_adj', 'sc_feats'
-outputs = model(batch)
-
-fused_embedding = outputs['fused_embeds'] # (B, ROIs, Dim)
-# Apply downstream classifier on fused_embedding
 ```
----
-## Data and preprocessing (important)
 
-BrainSymphony expects **ROI-parcellated fMRI** and (optionally) **ROI-aligned structural connectivity**:
+For scratch training, select `--attention-type first_hop`, `multi_hop` or `diffusion`. Optional controls are `--max-hops` (default `2`) and `--diffusion-theta` (default `0.1`; diffusion uses powers 1--9 plus the identity). Architecture JSON and loaded checkpoint configurations take precedence over these CLI options.
 
-- fMRI should be robustly scaled per ROI (median-centered, divided by IQR) and use the same 450-ROI ordering:
-  - 1–50: Tian-Scale III subcortex  
-  - 51–250: Schaefer-400 left hemisphere  
-  - 251–450: Schaefer-400 right hemisphere:
-- Structural connectivity: streamline counts normalized by ROI volume, log10-transformed, aggregated to the same 450-ROI parcellation.
+[Static architecture](assets/architecture.png)
 
----
+## Checkpoints
 
-## Citation
+| Version | Branch | Positions | Input | ROI embedding |
+|---|---|---|---|---|
+| [`v0`](checkpoints/v0/manifest.json) | Functional | Learnable | `(B, 450, 200)` | `(B, 450, 128)` |
+| [`v0`](checkpoints/v0/manifest.json) | Structural | Learnable | `(B, 450, 450)` | `(B, 450, 128)` |
 
-If you use BrainSymphony in academic work, please cite:
+`v0` includes the temporal, spatial, context, Perceiver and structural weights, with reconstruction decoders. Its pretrained branches are applied independently: supply `fmri` or `adjacency` in each call. Checkpoints contain architecture settings and model tensors only. Each release has its own directory and checksum manifest; future versions can be selected by checkpoint path.
 
-```bibtex
-@article{khajehnejad2025brainsymphony,
-  title={BrainSymphony: A Transformer-Driven Fusion of fMRI Time Series and Structural Connectivity},
-  author={Khajehnejad, Moein and Habibollahi, Forough and Razi, Adeel},
-  journal={arXiv preprint arXiv:2506.18314},
-  year={2025}
-}
+## Python API
+
+```python
+import torch
+from brainsymphony import load_checkpoint
+
+model = load_checkpoint("checkpoints/v0/brainsymphony.pt", device="cpu")
+with torch.inference_mode():
+    result = model(fmri=prepared_fmri, reconstruct=False)
+roi_embeddings = result["roi_embeddings"]
+subject_embedding = result["embedding"]
+
+with torch.inference_mode():
+    structural_result = model(adjacency=prepared_adjacency, reconstruct=False)
+structural_embeddings = structural_result["roi_embeddings"]
+```
+
+To construct a new model, use `BrainSymphony(default_config(...))`. The model accepts `fmri`, `adjacency`, or both according to its enabled branches. Use `pretraining_loss(batch, stage)` with ordinary PyTorch optimization for self-supervised training.
+
+## Development
+
+```bash
+pip install -e '.[dev]'
+pytest -q
+```
+
+Tests cover training gradients, positional modes, masked-input invariance, multimodal fusion and checkpoint round trips.
+
+
+
+## Contact
+
+For questions, requests, feedback or suggestions, or help applying BrainSymphony to your own data, please contact [Moein Khajehnejad](mailto:moein.khajehnejad@monash.edu).
